@@ -1,20 +1,24 @@
-
-"""Export Prometheus metrics to CSV for SentinelOps ML training."""
-import argparse, csv, time, urllib.parse, urllib.request, json
+import argparse
+import csv
+import json
+import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 PROM_URL = "http://localhost:9090"
 
 QUERIES = {
-    "demo_requests_rate":   'sum(rate(demo_requests_total{job="kubernetes-pods"}[1m]))',
-    "demo_errors_rate":     'sum(rate(demo_requests_total{job="kubernetes-pods",status=~"5.."}[1m]))',
-    "demo_memory_bytes":    'demo_memory_usage_bytes{job="kubernetes-pods"}',
-    "demo_cpu_spike":       'demo_cpu_spike_active{job="kubernetes-pods"}',
-    "container_cpu_rate":   'sum(rate(container_cpu_usage_seconds_total{pod=~"demo-app.*"}[1m]))',
-    "container_mem_bytes":  'sum(container_memory_working_set_bytes{pod=~"demo-app.*"})',
-    "container_net_rx":     'sum(rate(container_network_receive_bytes_total{pod=~"demo-app.*"}[1m]))',
-    "container_net_tx":     'sum(rate(container_network_transmit_bytes_total{pod=~"demo-app.*"}[1m]))',
+    "demo_requests_rate":  'sum(rate(demo_requests_total{job="kubernetes-pods"}[1m]))',
+    "demo_errors_rate":    'sum(rate(demo_requests_total{job="kubernetes-pods",status=~"5.."}[1m]))',
+    "demo_memory_bytes":   'demo_memory_usage_bytes{job="kubernetes-pods"}',
+    "demo_cpu_spike":      'demo_cpu_spike_active{job="kubernetes-pods"}',
+    "container_cpu_rate":  'sum(rate(container_cpu_usage_seconds_total{pod=~"demo-app.*"}[1m]))',
+    "container_mem_bytes": 'sum(container_memory_working_set_bytes{pod=~"demo-app.*"})',
+    "container_net_rx":    'sum(rate(container_network_receive_bytes_total{pod=~"demo-app.*"}[1m]))',
+    "container_net_tx":    'sum(rate(container_network_transmit_bytes_total{pod=~"demo-app.*"}[1m]))',
 }
+
 
 def query_range(prom_url, query, start, end, step=15):
     params = urllib.parse.urlencode({"query": query, "start": start, "end": end, "step": step})
@@ -27,6 +31,7 @@ def query_range(prom_url, query, start, end, step=15):
         return []
     return [(float(ts), float(val)) for ts, val in data["data"]["result"][0]["values"]]
 
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--label", required=True, choices=["normal", "anomaly"])
@@ -36,7 +41,8 @@ def main():
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
-    end = time.time(); start = end - args.duration
+    end = time.time()
+    start = end - args.duration
     print(f"Export {args.label} de {args.duration}s")
     series_by_name = {}
     for name, q in QUERIES.items():
@@ -62,6 +68,7 @@ def main():
             row.append(args.label)
             w.writerow(row)
     print(f"✅ CSV écrit: {args.out}")
+
 
 if __name__ == "__main__":
     main()
