@@ -1,36 +1,55 @@
 import argparse
 import csv
 import json
+import math
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
 PROM_URL = "http://localhost:9090"
+MAX_POINTS = 11000  # limite Prometheus par série
 
-# Templates: {pod_pattern} and {namespace} are replaced from CLI args
+# Placeholders remplacés via .replace() (évite les conflits avec les {} PromQL)
+CONTAINER = 'container!="",container!="POD"'
 QUERIES_TEMPLATE = {
-    "demo_requests_rate":   'sum(rate(demo_requests_total{job="kubernetes-pods",pod=~"{pod_pattern}"}[1m]))',
-    "demo_errors_rate":     'sum(rate(demo_requests_total{job="kubernetes-pods",pod=~"{pod_pattern}",status=~"5.."}[1m]))',
-    "demo_memory_bytes":    'sum(demo_memory_usage_bytes{job="kubernetes-pods",pod=~"{pod_pattern}"})',
-    "demo_cpu_spike":       'sum(demo_cpu_spike_active{job="kubernetes-pods",pod=~"{pod_pattern}"})',
-    "container_cpu_rate":   'sum(rate(container_cpu_usage_seconds_total{pod=~"{pod_pattern}",namespace=~"{namespace}"}[1m]))',
-    "container_mem_bytes":  'sum(container_memory_working_set_bytes{pod=~"{pod_pattern}",namespace=~"{namespace}"})',
-    "container_net_rx":     'sum(rate(container_network_receive_bytes_total{pod=~"{pod_pattern}",namespace=~"{namespace}"}[1m]))',
-    "container_net_tx":     'sum(rate(container_network_transmit_bytes_total{pod=~"{pod_pattern}",namespace=~"{namespace}"}[1m]))',
+    # --- Métriques applicatives (optionnelles : spécifiques à demo-app) ---
+    "demo_requests_rate":  'sum(rate(demo_requests_total{job="kubernetes-pods",pod=~"__POD__",namespace=~"__NS__"}[__WIN__])) or vector(0)',
+    "demo_errors_rate":    'sum(rate(demo_requests_total{job="kubernetes-pods",pod=~"__POD__",namespace=~"__NS__",status=~"5.."}[__WIN__])) or vector(0)',
+    "demo_memory_bytes":   'sum(demo_memory_usage_bytes{job="kubernetes-pods",pod=~"__POD__",namespace=~"__NS__"})',
+    "demo_cpu_spike":      'sum(demo_cpu_spike_active{job="kubernetes-pods",pod=~"__POD__",namespace=~"__NS__"})',
+    # --- Métriques conteneur (cAdvisor) ---
+    "container_cpu_rate":  'sum(rate(container_cpu_usage_seconds_total{pod=~"__POD__",namespace=~"__NS__",__C__}[__WIN__]))',
+    "container_mem_bytes": 'sum(container_memory_working_set_bytes{pod=~"__POD__",namespace=~"__NS__",__C__})',
+    "container_net_rx":    'sum(rate(container_network_receive_bytes_total{pod=~"__POD__",namespace=~"__NS__"}[__WIN__]))',
+    "container_net_tx":    'sum(rate(container_network_transmit_bytes_total{pod=~"__POD__",namespace=~"__NS__"}[__WIN__]))',
 }
 
 
-def query_range(prom_url, query, start, end, step=15):
-    params = urllib.parse.urlencode({"query": query, "start": start, "end": end, "step": step})
+def build_query(template, pod_pattern, namespace, window):
+    return (template.replace("__POD__", pod_pattern)
+                    .replace("__NS__", namespace)
+                    .replace("__WIN__", window)
+                    .replace("__C__", CONTAINER))
+
+
+def query_range(prom_url, query, start, end, step):
+    params = urllib.parse.urlencode(
+        {"query": query, "start": start, "end": end, "step": step})
     url = f"{prom_url}/api/v1/query_range?{params}"
-    with urllib.request.urlopen(url, timeout=30) as resp:
-        data = json.load(resp)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}")
     if data["status"] != "success":
         raise RuntimeError(f"Prometheus error: {data}")
-    if not data["data"]["result"]:
+    result = data["data"]["result"]
+    if not result:
         return []
-    return [(float(ts), float(val)) for ts, val in data["data"]["result"][0]["values"]]
+    return [(float(ts), float(val)) for ts, val in result[0]["values"]
+            if not math.isnan(float(val))]
 
 
 def main():
@@ -38,20 +57,24 @@ def main():
     p.add_argument("--label", default="normal", choices=["normal", "anomaly"])
     p.add_argument("--duration", type=int, default=300)
     p.add_argument("--step", type=int, default=15)
+    p.add_argument("--rate-window", default="2m", help="Fenêtre rate() (>= 2x scrape interval)")
     p.add_argument("--prom-url", default=PROM_URL)
-    p.add_argument("--pod-pattern", default=".*", help="Regex for pod names (default: all)")
-    p.add_argument("--namespace", default=".*", help="Regex for namespaces (default: all)")
+    p.add_argument("--pod-pattern", default=".*", help="Regex pods (défaut: tous)")
+    p.add_argument("--namespace", default=".*", help="Regex namespaces (défaut: tous)")
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
-    # Build final queries
-    queries = {name: q.format(pod_pattern=args.pod_pattern, namespace=args.namespace)
-               for name, q in QUERIES_TEMPLATE.items()}
+    if args.duration / args.step > MAX_POINTS:
+        p.error(f"duration/step dépasse {MAX_POINTS} points ; augmentez --step")
+
+    queries = {n: build_query(t, args.pod_pattern, args.namespace, args.rate_window)
+               for n, t in QUERIES_TEMPLATE.items()}
 
     end = time.time()
     start = end - args.duration
     print(f"Export {args.label} de {args.duration}s")
     print(f"Pod pattern: {args.pod_pattern}  |  Namespace: {args.namespace}")
+
     series_by_name = {}
     for name, q in queries.items():
         print(f"  - {name} ...", end=" ", flush=True)
@@ -68,11 +91,10 @@ def main():
 
     with open(args.out, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["timestamp", "iso_time"] + list(queries.keys()) + ["label"])
+        w.writerow(["timestamp", "iso_time"] + list(queries) + ["label"])
         for ts in all_ts:
             row = [int(ts), datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()]
-            for name in queries:
-                row.append(series_by_name[name].get(ts, ""))
+            row += [series_by_name[n].get(ts, "") for n in queries]
             row.append(args.label)
             w.writerow(row)
     print(f"✅ CSV écrit: {args.out}")
