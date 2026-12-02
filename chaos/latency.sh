@@ -1,18 +1,11 @@
 DURATION=${1:-300}
+source "$(dirname "$0")/_common.sh"
 echo " Latency chaos for ${DURATION}s"
-
-kubectl port-forward svc/demo-app 8080:5000 > /dev/null 2>&1 &
-PF_PID=$!
-sleep 3
-
-END=$((SECONDS + DURATION))
-i=0
+END=$((SECONDS + DURATION)); i=0
 while [ $SECONDS -lt $END ]; do
-    i=$((i+1))
-    curl -s http://localhost:8080/chaos/latency > /dev/null
-    echo "  [$i] +5s latency"
-    sleep 15
+  i=$((i+1))
+  for _ in 1 2 3 4 5 6 7 8; do curl -s -o /dev/null --max-time 15 "$BASE/chaos/latency" & done
+  wait
+  echo "  [$i] burst 8x +5s"; sleep 5
 done
-
-kill $PF_PID 2>/dev/null
-echo " Latency chaos done ($i calls)"
+echo " Latency chaos done ($i bursts)"
