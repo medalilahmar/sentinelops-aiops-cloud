@@ -97,6 +97,10 @@ class PredictResponse(BaseModel):
     threshold: float
     model_ready: bool
 
+class AlertPayload(BaseModel):
+    alerts: list[dict]
+
+
 
 @app.get("/health")
 def health():
@@ -137,6 +141,24 @@ def predict(req: PredictRequest):
         threshold=THRESHOLD,
         model_ready=model_ready,
     )
+
+
+
+@app.post("/alert")
+def receive_alert(payload: AlertPayload):
+    """Reçoit une alerte d'Alertmanager et renvoie une prédiction."""
+    results = []
+    for alert in payload.alerts:
+        labels = alert.get("labels", {})
+        annotations = alert.get("annotations", {})
+        results.append({
+            "alertname": labels.get("alertname"),
+            "severity": labels.get("severity"),
+            "summary": annotations.get("summary"),
+            "status": alert.get("status"),
+            "model_ready": model_ready,
+        })
+    return {"received": len(results), "alerts": results}
 
 
 @app.get("/metrics")
