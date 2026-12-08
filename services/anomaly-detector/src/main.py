@@ -1,11 +1,3 @@
-#!/usr/bin/env python3
-"""SentinelOps anomaly-detector API.
-
-Charge un LSTM autoencoder (ou fallback Isolation Forest) et expose :
-  GET  /health       - health check
-  POST /predict      - prédiction sur une séquence de mesures
-  GET  /metrics      - métriques Prometheus
-"""
 import os
 import pickle
 from pathlib import Path
@@ -19,7 +11,6 @@ from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_
 from fastapi.responses import Response
 from sklearn.preprocessing import StandardScaler
 
-# ---------- Configuration ----------
 MODEL_DIR = Path(os.getenv("MODEL_DIR", "/models"))
 FEATURES = [
     "demo_requests_rate", "demo_errors_rate", "demo_p95_latency",
@@ -30,7 +21,6 @@ WINDOW = int(os.getenv("WINDOW", "10"))
 THRESHOLD = float(os.getenv("THRESHOLD", "0.05"))
 
 
-# ---------- Modèle ----------
 class LSTMAutoencoder(nn.Module):
     def __init__(self, n_features, hidden_size=32, latent_size=8):
         super().__init__()
@@ -47,20 +37,18 @@ class LSTMAutoencoder(nn.Module):
         return out
 
 
-# ---------- État global (chargé au démarrage) ----------
 model = None
 scaler = None
 model_ready = False
 
 
 def load_model():
-    """Charge le modèle au démarrage (une seule fois)."""
     global model, scaler, model_ready
     model_path = MODEL_DIR / "lstm_autoencoder.pt"
     scaler_path = MODEL_DIR / "scaler.pkl"
 
     if not model_path.exists():
-        print(f"⚠️  {model_path} introuvable — le service répondra mais renverra des prédictions aléatoires.")
+        print(f"{model_path} introuvable - le service repondra mais renverra des predictions aleatoires.")
         model = LSTMAutoencoder(len(FEATURES))
         scaler = StandardScaler().fit(np.zeros((2, len(FEATURES))))
         model_ready = False
@@ -74,21 +62,19 @@ def load_model():
         scaler = pickle.load(f)
 
     model_ready = True
-    print(f"✅ Modèle chargé depuis {model_path}")
+    print(f"Modele charge depuis {model_path}")
 
 
-# ---------- Prometheus metrics ----------
 PREDICTIONS = Counter("anomaly_predictions_total", "Total predictions", ["result"])
 PREDICTION_ERROR = Histogram("anomaly_reconstruction_error", "Reconstruction error distribution")
 REQUEST_LATENCY = Histogram("anomaly_request_duration_seconds", "Request latency")
 
 
-# ---------- API ----------
 app = FastAPI(title="SentinelOps anomaly-detector", version="0.1.0")
 
 
 class PredictRequest(BaseModel):
-    sequence: list[list[float]]  # shape (WINDOW, len(FEATURES))
+    sequence: list[list[float]]
 
 
 class PredictResponse(BaseModel):
@@ -97,9 +83,9 @@ class PredictResponse(BaseModel):
     threshold: float
     model_ready: bool
 
+
 class AlertPayload(BaseModel):
     alerts: list[dict]
-
 
 
 @app.get("/health")
@@ -119,10 +105,8 @@ def predict(req: PredictRequest):
     import time
     t0 = time.time()
 
-    # Normalisation
     seq_scaled = scaler.transform(seq).reshape(1, WINDOW, len(FEATURES))
 
-    # Reconstruction
     with torch.no_grad():
         x = torch.from_numpy(seq_scaled)
         out = model(x)
@@ -130,7 +114,6 @@ def predict(req: PredictRequest):
 
     is_anomaly = err > THRESHOLD
 
-    # Métriques
     PREDICTIONS.labels(result="anomaly" if is_anomaly else "normal").inc()
     PREDICTION_ERROR.observe(err)
     REQUEST_LATENCY.observe(time.time() - t0)
@@ -143,10 +126,8 @@ def predict(req: PredictRequest):
     )
 
 
-
 @app.post("/alert")
 def receive_alert(payload: AlertPayload):
-    """Reçoit une alerte d'Alertmanager et renvoie une prédiction."""
     results = []
     for alert in payload.alerts:
         labels = alert.get("labels", {})
